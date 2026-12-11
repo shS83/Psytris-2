@@ -1,9 +1,4 @@
-"""GPU plasma for the Python edition, with a transparent CPU fallback.
-
-The standalone GL context renders to an offscreen framebuffer. Reading RGB
-back keeps Pygame's existing opaque canvas and additive blending identical.
-No OpenGL window or changes to fullscreen handling are needed.
-"""
+"""GPU plasma and presentation using the SDL window OpenGL context."""
 import os
 import sys
 import pygame as pg
@@ -41,62 +36,83 @@ void main() {
 }
 """
 
+PRESENT = """#version 330
+uniform sampler2D canvas;
+uniform vec2 offset;
+uniform vec2 canvas_size;
+in vec2 uv;
+out vec4 frag;
+void main(){
+    vec2 p=vec2(uv.x,1.0-uv.y)-offset/canvas_size;
+    if(any(lessThan(p,vec2(0)))||any(greaterThan(p,vec2(1)))) {
+        frag=vec4(0,0,0,1); return;
+    }
+    frag=vec4(texture(canvas,p).rgb,1);
+}
+"""
+
 class GPUBackground:
-    def __init__(self):
+    def __init__(self, size, fullscreen=False):
         self.ctx = self.program = self.vao = self.fbo = None
-        self.size = None
-        if os.environ.get("PSYTRIS_CPU_BACKGROUND") == "1":
-            print("Psytris: CPU background requested", file=sys.stderr)
-            return
-        try:
-            import moderngl
-            # EGL supports headless rendering on Linux, including Wayland.
-            # The default backend supports Windows and X11.
-            backends = ("egl", None) if sys.platform.startswith("linux") else (None,)
-            errors = []
-            for backend in backends:
-                try:
-                    kwargs = {"backend": backend} if backend else {}
-                    self.ctx = moderngl.create_standalone_context(require=330, **kwargs)
-                    break
-                except Exception as exc:
-                    errors.append(str(exc))
-            if self.ctx is None:
-                raise RuntimeError("; ".join(errors))
-            self.program = self.ctx.program(vertex_shader=VERT, fragment_shader=FRAG)
-            self.vao = self.ctx.vertex_array(self.program, [])
-            print("Psytris GPU plasma:", self.ctx.info.get("GL_RENDERER", "unknown"))
-        except Exception as exc:
-            self.close()
-            print(f"Psytris: GPU unavailable, CPU fallback: {exc}", file=sys.stderr)
+        self.present_program = self.present_vao = self.texture = None
+        self.size = size
+        self.screen = None
+        flags = pg.FULLSCREEN if fullscreen else 0
+        if os.environ.get("PSYTRIS_CPU_BACKGROUND") != "1":
+            try:
+                import moderngl
+                pg.display.gl_set_attribute(pg.GL_CONTEXT_MAJOR_VERSION, 3)
+                pg.display.gl_set_attribute(pg.GL_CONTEXT_MINOR_VERSION, 3)
+                pg.display.gl_set_attribute(pg.GL_CONTEXT_PROFILE_MASK, pg.GL_CONTEXT_PROFILE_CORE)
+                self.screen = pg.display.set_mode(size, flags | pg.OPENGL | pg.DOUBLEBUF)
+                self.ctx = moderngl.create_context(require=330)
+                self.program = self.ctx.program(vertex_shader=VERT, fragment_shader=FRAG)
+                self.vao = self.ctx.vertex_array(self.program, [])
+                self.fbo = self.ctx.simple_framebuffer(size, components=4)
+                self.present_program = self.ctx.program(vertex_shader=VERT, fragment_shader=PRESENT)
+                self.present_vao = self.ctx.vertex_array(self.present_program, [])
+                self.texture = self.ctx.texture(size, 3)
+                self.texture.filter = (moderngl.LINEAR, moderngl.LINEAR)
+                self.present_program["canvas"].value = 0
+                print("Psytris GPU plasma:", self.ctx.info.get("GL_RENDERER", "unknown"), flush=True)
+                return
+            except Exception as exc:
+                self.close()
+                print(f"Psytris: GPU unavailable, CPU fallback: {exc}", file=sys.stderr, flush=True)
+        self.screen = pg.display.set_mode(size, flags)
 
     def draw(self, target, time, intensity):
         if self.ctx is None:
             return False
-        try:
-            size = target.get_size()
-            if size != self.size:
-                if self.fbo is not None:
-                    self.fbo.release()
-                self.fbo = self.ctx.simple_framebuffer(size, components=4)
-                self.size = size
-            self.fbo.use()
-            self.ctx.viewport = (0, 0, *size)
-            self.program["resolution"].value = size
-            self.program["time"].value = time
-            self.program["intensity"].value = intensity
-            self.vao.render(vertices=3)
-            pixels = self.fbo.read(components=3, alignment=1)
-            surface = pg.image.frombuffer(pixels, size, "RGB")
-            target.blit(surface, (0, 0))
-            return True
-        except Exception as exc:
-            self.close()
-            print(f"Psytris: GPU render failed, CPU fallback: {exc}", file=sys.stderr)
-            return False
+        self.fbo.use()
+        self.ctx.viewport = (0, 0, *self.size)
+        self.program["resolution"].value = self.size
+        self.program["time"].value = time
+        self.program["intensity"].value = intensity
+        self.vao.render(vertices=3)
+        pixels = self.fbo.read(components=3, alignment=1)
+        target.blit(pg.image.frombuffer(pixels, self.size, "RGB"), (0, 0))
+        return True
+
+    def present(self, target, offset):
+        if self.ctx is None:
+            self.screen.fill((0, 0, 0))
+            self.screen.blit(target, offset)
+        else:
+            self.texture.write(pg.image.tobytes(target, "RGB"), alignment=1)
+            self.ctx.screen.use()
+            w, h = pg.display.get_window_size()
+            # ModernGL's default framebuffer size accounts for high DPI.
+            fw, fh = self.ctx.screen.size
+            self.ctx.viewport = (0, 0, fw or w, fh or h)
+            self.texture.use(0)
+            self.present_program["offset"].value = offset
+            self.present_program["canvas_size"].value = self.size
+            self.present_vao.render(vertices=3)
+        pg.display.flip()
 
     def close(self):
-        for name in ("fbo", "vao", "program", "ctx"):
+        for name in ("texture", "present_vao", "present_program", "fbo", "vao", "program", "ctx"):
             resource = getattr(self, name)
             if resource is not None:
                 try:
@@ -104,4 +120,3 @@ class GPUBackground:
                 except Exception:
                     pass
                 setattr(self, name, None)
-        self.size = None

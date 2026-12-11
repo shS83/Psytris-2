@@ -815,7 +815,7 @@ class Effects:
 class PsyBackground:
 	def __init__(self) -> None:
 		self.time = 0.0
-		self.gpu = GPUBackground()
+		self.gpu = None
 		self.surface = pg.Surface(BACKGROUND_SIZE)
 		self.grid_x = [
 			(x - BACKGROUND_SIZE[0] / 2.0) / BACKGROUND_SIZE[1]
@@ -830,7 +830,7 @@ class PsyBackground:
 		self.time += dt
 
 	def draw(self, target: pg.Surface, intensity: float = 1.0) -> None:
-		if self.gpu.draw(target, self.time, intensity):
+		if self.gpu is not None and self.gpu.draw(target, self.time, intensity):
 			return
 		pixels = pg.PixelArray(self.surface)
 		t = self.time
@@ -899,10 +899,9 @@ class Psytris:
 		pg.init()
 		pg.display.set_caption("PSYTRIS")
 		self.fullscreen = False
-		self.screen = pg.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
-		self.canvas = pg.Surface(
-			(WINDOW_WIDTH, WINDOW_HEIGHT)
-		).convert()
+		self.presenter = GPUBackground((WINDOW_WIDTH, WINDOW_HEIGHT))
+		self.screen = self.presenter.screen
+		self.canvas = pg.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), depth=32)
 
 		self.shake = ScreenShake()
 		self.clock = pg.time.Clock()
@@ -910,6 +909,7 @@ class Psytris:
 		self.audio = Audio()
 		self.effects = Effects()
 		self.background = PsyBackground()
+		self.background.gpu = self.presenter
 
 		self.title_font = load_font(54, bold=True)
 		self.ui_font = load_font(22, bold=True)
@@ -1188,8 +1188,10 @@ class Psytris:
 
 	def toggle_fullscreen(self) -> None:
 		self.fullscreen = not self.fullscreen
-		flags = pg.FULLSCREEN if self.fullscreen else 0
-		self.screen = pg.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT), flags)
+		self.presenter.close()
+		self.presenter = GPUBackground((WINDOW_WIDTH, WINDOW_HEIGHT), self.fullscreen)
+		self.screen = self.presenter.screen
+		self.background.gpu = self.presenter
 
 	def handle_keydown(self, key: int) -> None:
 		if key == pg.K_F11:
@@ -1559,17 +1561,7 @@ class Psytris:
 
 		offset = self.shake.offset()
 
-		self.screen.fill((0, 0, 0))
-
-		self.screen.blit(
-			target,
-			(
-				round(offset.x),
-				round(offset.y),
-			),
-		)
-
-		pg.display.flip()
+		self.presenter.present(target, (round(offset.x), round(offset.y)))
 
 	def draw_overlay(
 		self,

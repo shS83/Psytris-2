@@ -53,6 +53,9 @@ BOARD_Y = (WINDOW_HEIGHT - BOARD_HEIGHT) // 2
 
 LOCK_DELAY = 450
 CLEAR_DELAY = 520
+RAINBOW_KIND = "R"
+RAINBOW_SWEEP_MS = 480
+RAINBOW_FALL_MS = 310
 DAS_DELAY = 145
 ARR_DELAY = 42
 SOFT_DROP_DELAY = 35
@@ -226,6 +229,8 @@ class Piece:
 	rotation: int = 0
 
 	def cells(self, rotation: int | None = None) -> list[tuple[int, int]]:
+		if self.kind == RAINBOW_KIND:
+			return [(1, 1)]
 		state = SHAPES[self.kind][self.rotation if rotation is None else rotation % 4]
 		return [
 			(x, y)
@@ -958,6 +963,9 @@ class Psytris:
 		self.clearing_rows: list[int] = []
 		self.clear_elapsed = 0.0
 		self.pending_points = 0
+		self.rainbow_origin: tuple[int, int] | None = None
+		self.rainbow_phase = ""
+		self.rainbow_elapsed = 0.0
 
 		self.paused = False
 		self.game_over = False
@@ -1002,6 +1010,8 @@ class Psytris:
 		if self.clearing_rows or self.game_over:
 			return
 
+		if self.current.kind == RAINBOW_KIND:
+			return
 		old_rotation = self.current.rotation
 		new_rotation = (old_rotation + direction) % 4
 
@@ -1088,6 +1098,13 @@ class Psytris:
 			self.trigger_game_over()
 
 	def lock_piece(self) -> None:
+		if self.current.kind == RAINBOW_KIND:
+			x, y = self.current.x + 1, self.current.y + 1
+			if y < 0:
+				self.trigger_game_over()
+				return
+			self.begin_rainbow_clear(x, y)
+			return
 		for cell_x, cell_y in self.current.cells():
 			x = self.current.x + cell_x
 			y = self.current.y + cell_y
@@ -1114,6 +1131,8 @@ class Psytris:
 		self.combo += 1
 
 		cleared = len(rows)
+		if cleared >= 3:
+			self.bag.queue.insert(0, RAINBOW_KIND)
 		base_points = SCORE_TABLE[cleared] * self.level
 		combo_bonus = max(0, self.combo - 1) * 50 * self.level
 		tetris_bonus = 0
@@ -1158,6 +1177,47 @@ class Psytris:
 		if self.level > old_level:
 			self.effects.level_up(self.level)
 			self.audio.play("level", 0.85)
+
+	def begin_rainbow_clear(self, x: int, y: int) -> None:
+		# The special cell is consumed, not permanently added to the board.
+		self.rainbow_origin = (x, y)
+		self.rainbow_phase = "sweep"
+		self.rainbow_elapsed = 0.0
+		self.clearing_rows = [y]  # also blocks movement, hold and hard drop
+		self.clear_elapsed = 0.0
+		self.combo = 0
+		self.back_to_back = False
+		points = 150 * self.level
+		self.score += points
+		self.lines += 1
+		old_level = self.level
+		self.level = 1 + self.lines // 10
+		self.effects.popups.append(ScorePopup(
+			f"+{points:,}", "RAINBOW BLAST",
+			(WINDOW_WIDTH // 2, BOARD_Y + BOARD_HEIGHT // 2), 0.72,
+		))
+		self.audio.play("clear", 0.85)
+		self.shake.start(strength=3.0, duration=0.12)
+		if self.level > old_level:
+			self.effects.level_up(self.level)
+			self.audio.play("level", 0.85)
+
+	def update_rainbow_clear(self, dt_ms: float) -> None:
+		if self.rainbow_origin is None:
+			return
+		self.rainbow_elapsed += dt_ms
+		if self.rainbow_phase == "sweep" and self.rainbow_elapsed >= RAINBOW_SWEEP_MS:
+			self.rainbow_elapsed -= RAINBOW_SWEEP_MS
+			self.rainbow_phase = "fall"
+			_, y = self.rainbow_origin
+			self.board[y] = [EMPTY] * BOARD_COLS
+		elif self.rainbow_phase == "fall" and self.rainbow_elapsed >= RAINBOW_FALL_MS:
+			self.rainbow_origin = None
+			self.rainbow_phase = ""
+			self.rainbow_elapsed = 0.0
+			self.shake.start(strength=5.0, duration=0.18)
+			self.audio.play("drop", 0.8)
+			self.finish_line_clear()
 
 	def finish_line_clear(self) -> None:
 		rows = set(self.clearing_rows)
@@ -1298,6 +1358,10 @@ class Psytris:
 		if self.paused or self.game_over:
 			return
 
+		if self.rainbow_origin is not None:
+			self.update_rainbow_clear(dt_ms)
+			return
+
 		self.update_key_repeat(dt_ms)
 
 		if self.clearing_rows:
@@ -1335,16 +1399,17 @@ class Psytris:
 		alpha: int = 255,
 		ghost: bool = False,
 		clear_progress: float | None = None,
+		fall_offset: float = 0.0,
 	) -> None:
-		if grid_y < HIDDEN_ROWS:
+		if grid_y + fall_offset / CELL_SIZE < HIDDEN_ROWS:
 			return
 
 		x = BOARD_X + grid_x * CELL_SIZE
-		y = BOARD_Y + (grid_y - HIDDEN_ROWS) * CELL_SIZE
+		y = round(BOARD_Y + (grid_y - HIDDEN_ROWS) * CELL_SIZE + fall_offset)
 		centre = pg.Vector2(x + CELL_SIZE / 2, y + CELL_SIZE / 2)
 
 		if ghost:
-			colour = piece_colour(kind, 0.75)
+			colour = hsv_colour(self.background.time * 0.8, 0.95, 0.85) if kind == RAINBOW_KIND else piece_colour(kind, 0.75)
 			pg.draw.rect(
 				surface,
 				(*colour[:3], 70),
@@ -1354,7 +1419,7 @@ class Psytris:
 			)
 			return
 
-		hue = PIECE_HUES[kind]
+		hue = (self.background.time * 0.8) % 1.0 if kind == RAINBOW_KIND else PIECE_HUES[kind]
 		scale = 1.0
 		rotation = 0.0
 
@@ -1366,7 +1431,7 @@ class Psytris:
 		colour = hsv_colour(hue, 0.82, 1.0)
 		dark = hsv_colour(hue, 0.95, 0.30)
 		light = hsv_colour(hue + 0.025, 0.38, 1.0)
-		if clear_progress is None:
+		if clear_progress is None and kind != RAINBOW_KIND:
 			colour = piece_colour(kind)
 			dark = piece_colour(kind, 0.30)
 			light = piece_colour(kind, 0.76) if kind in ("I", "O") else hsv_colour(hue + 0.025, 0.38, 1.0)
@@ -1397,6 +1462,11 @@ class Psytris:
 			white_alpha = round(255 * math.sin(clear_progress * math.pi))
 			pg.draw.rect(block, (255, 255, 255, white_alpha), inner, border_radius=5)
 
+		if kind == RAINBOW_KIND and clear_progress is None:
+			for stripe in range(inner.width):
+				c = hsv_colour(hue + stripe / max(1, inner.width), 0.95, 1.0)
+				pg.draw.line(block, c, (inner.x + stripe, inner.y + 3), (inner.x + stripe, inner.bottom - 4))
+			pg.draw.rect(block, (255, 255, 255, 220), inner, width=2, border_radius=5)
 		if rotation:
 			block = pg.transform.rotozoom(block, rotation, 1.0)
 
@@ -1455,7 +1525,7 @@ class Psytris:
 		start_x = centre[0] - width // 2
 		start_y = centre[1] - height // 2
 
-		colour = piece_colour(kind)
+		colour = hsv_colour(self.background.time * 0.8) if kind == RAINBOW_KIND else piece_colour(kind)
 		for x, y in cells:
 			rect = pg.Rect(
 				start_x + (x - min_x) * cell + 1,
@@ -1464,6 +1534,10 @@ class Psytris:
 				cell - 2,
 			)
 			pg.draw.rect(surface, colour, rect, border_radius=4)
+			if kind == RAINBOW_KIND:
+				for i in range(max(1, rect.width - 4)):
+					c = hsv_colour(self.background.time * 0.8 + i / max(1, rect.width - 4))
+					pg.draw.line(surface, c, (rect.x + 2 + i, rect.y + 3), (rect.x + 2 + i, rect.bottom - 4))
 			pg.draw.rect(surface, piece_colour(kind, 0.76) if kind in ("I", "O") else (255, 255, 255, 90), rect, width=1, border_radius=4)
 
 	def draw_panel(
@@ -1575,6 +1649,32 @@ class Psytris:
 			x += glyph.get_width()
 		self.presenter.present(target, (0, 0))
 
+	def draw_rainbow_sweep(self, target: pg.Surface) -> None:
+		if self.rainbow_origin is None or self.rainbow_phase != "sweep":
+			return
+		x, y = self.rainbow_origin
+		if y < HIDDEN_ROWS:
+			return
+		p = clamp(self.rainbow_elapsed / RAINBOW_SWEEP_MS, 0.0, 1.0)
+		travel = p * (max(x, BOARD_COLS - 1 - x) + 1)
+		centre = (x + 0.5) * CELL_SIZE
+		overlay = pg.Surface((BOARD_WIDTH, CELL_SIZE + 20), pg.SRCALPHA)
+		for px in range(BOARD_WIDTH):
+			distance = abs(px - centre) / CELL_SIZE
+			if distance > travel + 0.25:
+				continue
+			trail = clamp(1.0 - (travel - distance) / 2.8, 0.0, 1.0)
+			if trail <= 0.0:
+				continue
+			c = hsv_colour(distance * 0.24 - p * 1.8, 0.92, 1.0)
+			height = max(2, round(CELL_SIZE * (0.25 + 0.75 * trail)))
+			mid = overlay.get_height() // 2
+			pg.draw.line(overlay, (*c[:3], round(215 * trail)), (px, mid - height // 2), (px, mid + height // 2))
+			pg.draw.line(overlay, (255, 255, 255, round(180 * trail)), (px, mid - 1), (px, mid + 1))
+		target.blit(overlay, (BOARD_X, BOARD_Y + (y - HIDDEN_ROWS) * CELL_SIZE - 10))
+		if p < 0.18:
+			self.draw_block(target, x, y, RAINBOW_KIND, alpha=round(255 * (1 - p / 0.18)))
+
 	def draw(self) -> None:
 		if self.awaiting_start:
 			self.draw_title_screen()
@@ -1594,8 +1694,21 @@ class Psytris:
 			for x, kind in enumerate(row):
 				if kind is None:
 					continue
-				progress = clear_progress if y in self.clearing_rows else None
-				self.draw_block(target, x, y, kind, clear_progress=progress)
+				if self.rainbow_origin is not None:
+					rx, ry = self.rainbow_origin
+					if self.rainbow_phase == "sweep" and y == ry:
+						travel = self.rainbow_elapsed / RAINBOW_SWEEP_MS * (max(rx, BOARD_COLS - 1 - rx) + 1)
+						if abs(x - rx) <= travel:
+							continue
+					fall = 0.0
+					if self.rainbow_phase == "fall" and y < ry:
+						p = clamp(self.rainbow_elapsed / RAINBOW_FALL_MS, 0.0, 1.0)
+						fall = CELL_SIZE * p * p
+					self.draw_block(target, x, y, kind, fall_offset=fall)
+				else:
+					progress = clear_progress if y in self.clearing_rows else None
+					self.draw_block(target, x, y, kind, clear_progress=progress)
+		self.draw_rainbow_sweep(target)
 
 		# Ghost and active piece are hidden during line-clear animation.
 		if not self.clearing_rows and not self.game_over:

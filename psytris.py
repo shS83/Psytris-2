@@ -38,6 +38,8 @@ from gpu_background import GPUBackground
 # ---------------------------------------------------------------------------
 
 VERSION = "2.0.0"
+debug_mode = True
+HIGH_SCORE_NAME_MAX = 10
 WINDOW_TITLE = "PSYTRIS 2"
 WINDOW_WIDTH = 960
 WINDOW_HEIGHT = 900
@@ -929,7 +931,7 @@ class HighScores:
 					name = entry.get("name")
 					score = entry.get("score")
 					if isinstance(name, str) and type(score) is int and score >= 0:
-						name = "".join(c for c in name.upper() if c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")[:3]
+						name = "".join(c for c in name if c.isascii() and c.isalnum())[:HIGH_SCORE_NAME_MAX]
 						self.entries.append({"name": name or "AAA", "score": score})
 				self.entries.sort(key=lambda e: -e["score"])
 				self.entries = self.entries[:10]
@@ -942,6 +944,7 @@ class HighScores:
 	def add(self, name: str, score: int) -> bool:
 		if not self.qualifies(score):
 			return True
+		name = "".join(c for c in name if c.isascii() and c.isalnum())[:HIGH_SCORE_NAME_MAX] or "AAA"
 		entries = sorted(self.entries + [{"name": name, "score": score}], key=lambda e: -e["score"])[:10]
 		tmp = None
 		try:
@@ -1016,6 +1019,7 @@ class Psytris:
 		self.can_hold = True
 
 		self.score = 0
+		self.debug_used = False
 		self.score_entry = False
 		self.score_name = ""
 		self.score_save_error = False
@@ -1392,7 +1396,7 @@ class Psytris:
 		if self.game_over:
 			return
 		self.game_over = True
-		self.score_entry = self.highscores.qualifies(self.score)
+		self.score_entry = not self.debug_used and self.highscores.qualifies(self.score)
 		self.score_name = ""
 		self.score_save_error = False
 		self.audio.play("game_over", 0.9)
@@ -1411,7 +1415,7 @@ class Psytris:
 		self.screen = self.presenter.screen
 		self.background.gpu = self.presenter
 
-	def handle_keydown(self, key: int) -> None:
+	def handle_keydown(self, key: int, unicode: str = "") -> None:
 		if key == pg.K_F11:
 			self.toggle_fullscreen()
 			return
@@ -1431,8 +1435,9 @@ class Psytris:
 				self.score_name = self.score_name[:-1]
 			elif key == pg.K_ESCAPE:
 				self.score_entry = False
-			elif len(self.score_name) < 3 and (pg.K_a <= key <= pg.K_z or pg.K_0 <= key <= pg.K_9):
-				self.score_name += chr(key).upper()
+			elif len(self.score_name) < HIGH_SCORE_NAME_MAX and (pg.K_a <= key <= pg.K_z or pg.K_0 <= key <= pg.K_9):
+				char = unicode if len(unicode) == 1 and unicode.isascii() and unicode.isalnum() else chr(key)
+				self.score_name += char
 			return
 
 		if self.awaiting_start:
@@ -1461,6 +1466,12 @@ class Psytris:
 		if self.paused:
 			if key == pg.K_q:
 				self.running = False
+			return
+
+		if debug_mode and key in (pg.K_F1, pg.K_F2, pg.K_F3):
+			kind = {pg.K_F1: RAINBOW_KIND, pg.K_F2: RAINBOW_I, pg.K_F3: GHOST_KIND}[key]
+			self.bag.queue.insert(0, kind)
+			self.debug_used = True
 			return
 
 		if key in (pg.K_LEFT, pg.K_a):
@@ -1788,6 +1799,10 @@ class Psytris:
 		for index, text in enumerate(controls):
 			rendered = self.small_font.render(text, True, (180, 195, 225))
 			surface.blit(rendered, (28, 470 + index * 28))
+		if debug_mode:
+			for i, line in enumerate(("DEBUG MODE", "F1  RAINBOW", "F2  RAINBOW I", "F3  GHOST", "SCORE NOT SAVED" if self.debug_used else "")):
+				label = self.small_font.render(line, True, (255, 180, 90))
+				surface.blit(label, (28, 660 + i * 22))
 
 	def load_title_image(self) -> pg.Surface | None:
 		try:
@@ -1859,8 +1874,8 @@ class Psytris:
 			y = 190 + i * 53
 			entry = self.highscores.entries[i] if i < len(self.highscores.entries) else None
 			colour = hsv_colour(hue + i * 0.075, 0.72, 1.0)
-			pg.draw.rect(target, (24, 15, 42), (220, y - 20, 520, 45), border_radius=8)
-			for value, pos, right in ((f"{i+1:02d}", 250, False), (entry["name"] if entry else "---", 340, False), (f'{entry["score"]:,}' if entry else "—", 705, True)):
+			pg.draw.rect(target, (24, 15, 42), (155, y - 20, 650, 45), border_radius=8)
+			for value, pos, right in ((f"{i+1:02d}", 180, False), (entry["name"] if entry else "---", 245, False), (f'{entry["score"]:,}' if entry else "—", 780, True)):
 				label = self.score_font.render(value, True, colour)
 				rect = label.get_rect(midright=(pos, y)) if right else label.get_rect(midleft=(pos, y))
 				target.blit(label, rect)
@@ -1875,8 +1890,8 @@ class Psytris:
 		lines = [
 			("NEW HIGH SCORE!", self.title_font, 290, hsv_colour(self.background.time * .2)),
 			(f"{self.score:,} POINTS", self.score_font, 365, (255, 255, 255)),
-			(" ".join(self.score_name.ljust(3, "_")), self.pause_font, 450, (100, 235, 255)),
-			("ENTER YOUR INITIALS (A-Z / 0-9)", self.ui_font, 535, (220, 220, 255)),
+			(self.score_name + "_" * (HIGH_SCORE_NAME_MAX - len(self.score_name)), self.title_font, 450, (100, 235, 255)),
+			(f"ENTER YOUR NAME (MAX {HIGH_SCORE_NAME_MAX} CHARACTERS, A-Z / 0-9)", self.ui_font, 535, (220, 220, 255)),
 			("ENTER — SAVE   ESC — SKIP", self.ui_font, 580, (220, 220, 255)),
 		]
 		if self.score_save_error:
@@ -1975,6 +1990,9 @@ class Psytris:
 				self.draw_score_entry(target)
 			else:
 				self.draw_overlay(target, "GAME OVER", f"Score {self.score:,} | R: restart | H: scores | Q: quit")
+				if self.debug_used:
+					note = self.small_font.render("DEBUG RUN — HIGH SCORE NOT SAVED", True, (255, 180, 90))
+					target.blit(note, note.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2 + 95)))
 
 		offset = self.shake.offset()
 
@@ -2072,7 +2090,7 @@ class Psytris:
 				if event.type == pg.QUIT:
 					self.running = False
 				elif event.type == pg.KEYDOWN:
-					self.handle_keydown(event.key)
+					self.handle_keydown(event.key, getattr(event, "unicode", ""))
 				elif event.type == pg.KEYUP:
 					self.stop_horizontal_repeat(event.key)
 

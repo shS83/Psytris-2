@@ -12,6 +12,7 @@ Controls:
 	Space		Hard drop
 	C / Left Shift	Hold piece
 	P / Escape	Pause
+	Q		Quit while paused
 	R		Restart after game over
 	F11		Toggle fullscreen
 """
@@ -1227,6 +1228,8 @@ class Psytris:
 			return
 
 		if self.paused:
+			if key == pg.K_q:
+				self.running = False
 			return
 
 		if key in (pg.K_LEFT, pg.K_a):
@@ -1619,7 +1622,7 @@ class Psytris:
 		self.effects.draw_foreground(target)
 
 		if self.paused:
-			self.draw_overlay(target, "PAUSED", "P or Esc to continue")
+			self.draw_overlay(target, "PAUSED", "P or Esc to continue | Press Q to quit")
 		elif self.game_over:
 			self.draw_overlay(target, "GAME OVER", f"Score {self.score:,} — press R to restart")
 
@@ -1723,6 +1726,8 @@ class Psytris:
 				elif event.type == pg.KEYUP:
 					self.stop_horizontal_repeat(event.key)
 
+			if not self.running:
+				break
 			self.update(dt, dt_ms)
 			self.draw()
 

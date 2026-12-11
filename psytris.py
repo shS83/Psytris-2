@@ -33,6 +33,8 @@ from gpu_background import GPUBackground
 # Configuration
 # ---------------------------------------------------------------------------
 
+VERSION = "2.0.0"
+WINDOW_TITLE = "PSYTRIS 2"
 WINDOW_WIDTH = 960
 WINDOW_HEIGHT = 900
 FPS = 120
@@ -897,7 +899,7 @@ class PsyBackground:
 class Psytris:
 	def __init__(self) -> None:
 		pg.init()
-		pg.display.set_caption("PSYTRIS")
+		pg.display.set_caption(WINDOW_TITLE)
 		self.fullscreen = False
 		self.presenter = GPUBackground((WINDOW_WIDTH, WINDOW_HEIGHT))
 		self.screen = self.presenter.screen
@@ -926,9 +928,15 @@ class Psytris:
 		self.key_repeat_fired = False
 		self.soft_drop_elapsed = 0.0
 
-		self.reset()
+		self.awaiting_start = True
+		self.title_time = 0.0
+		self.title_prompt_font = load_font(28, bold=True)
+		self.title_image = self.load_title_image()
+		self.prompt_text = "press space to continue..."
+		self.prompt_glyphs = [self.title_prompt_font.render(ch, True, (255, 255, 255)) for ch in self.prompt_text]
+		self.reset(play_sound=False)
 
-	def reset(self) -> None:
+	def reset(self, play_sound: bool = True) -> None:
 		self.board: list[list[str | None]] = [
 			[EMPTY for _ in range(BOARD_COLS)]
 			for _ in range(BOARD_ROWS)
@@ -953,7 +961,8 @@ class Psytris:
 		self.paused = False
 		self.game_over = False
 		self.effects = Effects()
-		self.audio.play("start", 0.55)
+		if play_sound:
+			self.audio.play("start", 0.55)
 
 	def fall_interval(self) -> float:
 		# Smoothly descends from 0.80 s toward 0.075 s.
@@ -1198,6 +1207,14 @@ class Psytris:
 			self.toggle_fullscreen()
 			return
 
+		if self.awaiting_start:
+			if key == pg.K_SPACE:
+				self.awaiting_start = False
+				self.reset()
+			elif key in (pg.K_ESCAPE, pg.K_q):
+				self.running = False
+			return
+
 		if self.game_over:
 			if key == pg.K_r:
 				self.reset()
@@ -1268,6 +1285,9 @@ class Psytris:
 			self.soft_drop_elapsed = 0.0
 
 	def update(self, dt: float, dt_ms: float) -> None:
+		if self.awaiting_start:
+			self.title_time += dt
+			return
 		self.shake.update(dt)
 		self.background.update(dt)
 		self.effects.update(dt)
@@ -1460,7 +1480,7 @@ class Psytris:
 
 	def draw_ui(self, surface: pg.Surface) -> None:
 		title_hue = self.background.time * 0.06
-		title = self.title_font.render("PSYTRIS", True, hsv_colour(title_hue))
+		title = self.title_font.render(WINDOW_TITLE, True, hsv_colour(title_hue))
 		surface.blit(title, title.get_rect(midtop=(WINDOW_WIDTH // 2, 15)))
 
 		left_x = 28
@@ -1511,7 +1531,51 @@ class Psytris:
 			rendered = self.small_font.render(text, True, (180, 195, 225))
 			surface.blit(rendered, (28, 470 + index * 28))
 
+	def load_title_image(self) -> pg.Surface | None:
+		try:
+			image = pg.image.load(asset_path("psytris-2.png"))
+			# Keep original aspect ratio and reserve the bottom for the prompt.
+			w, h = image.get_size()
+			scale = min(WINDOW_WIDTH / w, (WINDOW_HEIGHT - 100) / h)
+			return pg.transform.smoothscale(image, (max(1, round(w * scale)), max(1, round(h * scale))))
+		except (FileNotFoundError, pg.error) as error:
+			print(f"[TITLE] psytris-2.png unavailable: {error}", file=sys.stderr)
+			return None
+
+	def draw_title_screen(self) -> None:
+		target = self.canvas
+		t = self.title_time
+		target.fill((0, 0, 0))
+		if self.title_image is not None:
+			target.blit(self.title_image, self.title_image.get_rect(center=(WINDOW_WIDTH // 2, (WINDOW_HEIGHT - 100) // 2)))
+		else:
+			self.background.draw(target, intensity=1.0)
+			logo = self.title_font.render(WINDOW_TITLE, True, hsv_colour(t * 0.12))
+			target.blit(logo, logo.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2)))
+			version = self.small_font.render(VERSION, True, (220, 220, 255))
+			target.blit(version, version.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2 + 55)))
+		# Dark footer keeps the animated prompt legible over every possible image.
+		pg.draw.rect(target, (0, 0, 0), (0, WINDOW_HEIGHT - 100, WINDOW_WIDTH, 100))
+		width = sum(g.get_width() for g in self.prompt_glyphs)
+		x = (WINDOW_WIDTH - width) // 2 + round(math.sin(t * 1.3) * 28)
+		for i, glyph in enumerate(self.prompt_glyphs):
+			colour = hsv_colour(t * 0.22 - i * 0.045, 0.93, 1.0)
+			y = WINDOW_HEIGHT - 65 + round(math.sin(t * 2.8 + i * 0.42) * 4)
+			if self.prompt_text[i] != " ":
+				letter = glyph.copy()
+				letter.fill((*colour[:3], 255), special_flags=pg.BLEND_RGBA_MULT)
+				glow = letter.copy()
+				glow.set_alpha(45)
+				for dx, dy in ((-3, 0), (3, 0), (0, -3), (0, 3), (-2, -2), (2, 2)):
+					target.blit(glow, (x + dx, y + dy))
+				target.blit(letter, (x, y))
+			x += glyph.get_width()
+		self.presenter.present(target, (0, 0))
+
 	def draw(self) -> None:
+		if self.awaiting_start:
+			self.draw_title_screen()
+			return
 		target = self.canvas
 
 		self.background.draw(

@@ -53,6 +53,10 @@ BOARD_Y = (WINDOW_HEIGHT - BOARD_HEIGHT) // 2
 
 LOCK_DELAY = 450
 CLEAR_DELAY = 520
+GHOST_KIND = "G"
+GHOST_REWARD_AFTER = 12
+GHOST_MORPH_MS = 420
+GHOST_INTERVAL = 0.32
 RAINBOW_KIND = "R"
 RAINBOW_I = "RI"
 RAINBOW_KINDS = (RAINBOW_KIND, RAINBOW_I)
@@ -112,11 +116,11 @@ SHAPES = {
 }
 
 PIECE_HUES = {
-	"I": 0.0, "O": 0.146, "T": 0.774, "S": 0.307,
+	"G": 0.55, "I": 0.0, "O": 0.146, "T": 0.774, "S": 0.307,
 	"Z": 0.966, "J": 0.619, "L": 0.084,
 }
 PIECE_RGB = {
-	"I": (255, 255, 255), "O": (255, 224, 0), "T": (176, 32, 255),
+	"G": (155, 220, 245), "I": (255, 255, 255), "O": (255, 224, 0), "T": (176, 32, 255),
 	"S": (57, 255, 20), "Z": (255, 23, 68), "J": (32, 96, 255),
 	"L": (255, 128, 0),
 }
@@ -231,7 +235,7 @@ class Piece:
 	rotation: int = 0
 
 	def cells(self, rotation: int | None = None) -> list[tuple[int, int]]:
-		if self.kind == RAINBOW_KIND:
+		if self.kind in (RAINBOW_KIND, GHOST_KIND):
 			return [(1, 1)]
 		state = SHAPES["I" if self.kind == RAINBOW_I else self.kind][self.rotation if rotation is None else rotation % 4]
 		return [
@@ -965,6 +969,9 @@ class Psytris:
 		self.clearing_rows: list[int] = []
 		self.clear_elapsed = 0.0
 		self.pending_points = 0
+		self.drought_pieces = 0
+		self.ghost_morph: tuple[int, int] | None = None
+		self.ghost_morph_elapsed = 0.0
 		self.rainbow_origin: tuple[int, int] | None = None
 		self.rainbow_cells: list[tuple[int, int]] = []
 		self.rainbow_vertical = False
@@ -994,13 +1001,13 @@ class Psytris:
 
 			if x < 0 or x >= BOARD_COLS or y >= BOARD_ROWS:
 				return False
-			if y >= 0 and self.board[y][x] is not EMPTY:
+			if piece.kind != GHOST_KIND and y >= 0 and self.board[y][x] is not EMPTY:
 				return False
 
 		return True
 
 	def move(self, dx: int, dy: int) -> bool:
-		if self.clearing_rows or self.game_over:
+		if self.clearing_rows or self.ghost_morph is not None or self.game_over:
 			return False
 		if self.is_valid(self.current, dx=dx, dy=dy):
 			self.current.x += dx
@@ -1011,10 +1018,10 @@ class Psytris:
 		return False
 
 	def rotate(self, direction: int) -> None:
-		if self.clearing_rows or self.game_over:
+		if self.clearing_rows or self.ghost_morph is not None or self.game_over:
 			return
 
-		if self.current.kind == RAINBOW_KIND:
+		if self.current.kind in (RAINBOW_KIND, GHOST_KIND):
 			return
 		old_rotation = self.current.rotation
 		new_rotation = (old_rotation + direction) % 4
@@ -1045,9 +1052,12 @@ class Psytris:
 				return
 
 	def hard_drop(self) -> None:
-		if self.clearing_rows or self.game_over:
+		if self.clearing_rows or self.ghost_morph is not None or self.game_over:
 			return
 
+		if self.current.kind == GHOST_KIND:
+			self.begin_ghost_morph()
+			return
 		distance = 0
 
 		while self.is_valid(self.current, dy=1):
@@ -1083,7 +1093,7 @@ class Psytris:
 		self.lock_piece()
 
 	def hold(self) -> None:
-		if not self.can_hold or self.clearing_rows or self.game_over:
+		if not self.can_hold or self.clearing_rows or self.ghost_morph is not None or self.game_over:
 			return
 
 		old_kind = self.current.kind
@@ -1102,6 +1112,8 @@ class Psytris:
 			self.trigger_game_over()
 
 	def lock_piece(self) -> None:
+		if self.current.kind == GHOST_KIND:
+			return
 		if self.current.kind in RAINBOW_KINDS:
 			cells = [(self.current.x + x, self.current.y + y) for x, y in self.current.cells()]
 			if any(y < 0 for x, y in cells):
@@ -1127,9 +1139,38 @@ class Psytris:
 			self.begin_line_clear(full_rows)
 		else:
 			self.combo = 0
+			self.drought_pieces += 1
+			if self.drought_pieces >= GHOST_REWARD_AFTER:
+				self.drought_pieces = 0
+				self.bag.queue.insert(0, GHOST_KIND)
+			self.spawn_piece()
+
+	def begin_ghost_morph(self) -> None:
+		x, y = self.current.x + 1, self.current.y + 1
+		if not (0 <= x < BOARD_COLS and 0 <= y < BOARD_ROWS):
+			return
+		self.ghost_morph = (x, y)
+		self.ghost_morph_elapsed = 0.0
+		self.drop_elapsed = 0.0
+
+	def update_ghost_morph(self, dt_ms: float) -> None:
+		self.ghost_morph_elapsed += dt_ms
+		if self.ghost_morph_elapsed < GHOST_MORPH_MS:
+			return
+		x, y = self.ghost_morph
+		self.ghost_morph = None
+		self.board[y][x] = GHOST_KIND
+		self.audio.play("drop", 0.55)
+		self.shake.start(strength=2.5, duration=0.12)
+		rows = [i for i, row in enumerate(self.board) if all(cell is not EMPTY for cell in row)]
+		if rows:
+			self.begin_line_clear(rows)
+		else:
+			self.combo = 0
 			self.spawn_piece()
 
 	def begin_line_clear(self, rows: list[int]) -> None:
+		self.drought_pieces = 0
 		self.clearing_rows = rows
 		self.clear_elapsed = 0.0
 		self.combo += 1
@@ -1198,6 +1239,8 @@ class Psytris:
 		self.score += points
 		# Column blasts award points, not fictional cleared horizontal lines.
 		self.lines += 0 if vertical else len(self.clearing_rows)
+		if not vertical:
+			self.drought_pieces = 0
 		old_level = self.level
 		self.level = 1 + self.lines // 10
 		self.effects.popups.append(ScorePopup(
@@ -1400,6 +1443,9 @@ class Psytris:
 		if self.paused or self.game_over:
 			return
 
+		if self.ghost_morph is not None:
+			self.update_ghost_morph(dt_ms)
+			return
 		if self.rainbow_origin is not None:
 			self.update_rainbow_clear(dt_ms)
 			return
@@ -1413,6 +1459,11 @@ class Psytris:
 			return
 
 		self.drop_elapsed += dt
+		if self.current.kind == GHOST_KIND:
+			if self.drop_elapsed >= GHOST_INTERVAL:
+				self.drop_elapsed %= GHOST_INTERVAL
+				self.move(0, 1)
+			return
 		interval = self.fall_interval()
 
 		while self.drop_elapsed >= interval:
@@ -1576,6 +1627,8 @@ class Psytris:
 				cell - 2,
 			)
 			pg.draw.rect(surface, colour, rect, border_radius=4)
+			if kind == GHOST_KIND:
+				pg.draw.rect(surface, (215,240,255), rect, width=2, border_radius=6)
 			if kind in RAINBOW_KINDS:
 				for i in range(max(1, rect.width - 4)):
 					c = hsv_colour(self.background.time * 0.8 + i / max(1, rect.width - 4))
@@ -1642,7 +1695,7 @@ class Psytris:
 			"← → / A D   MOVE",
 			"↑ / W / X   ROTATE",
 			"Z           REVERSE",
-			"SPACE       DROP",
+			"SPACE       DROP" if self.current.kind != GHOST_KIND else "SPACE       SOLIDIFY",
 			"C / SHIFT   HOLD",
 			"P / ESC     PAUSE",
 		)
@@ -1722,6 +1775,26 @@ class Psytris:
 			for x,y in self.rainbow_cells:
 				self.draw_block(target,x,y,RAINBOW_KIND,alpha=round(255*(1-p/.18)))
 
+	def draw_phantom(self, target: pg.Surface, x: int, y: int, progress: float = 0.0) -> None:
+		if y < HIDDEN_ROWS:
+			return
+		t = self.background.time
+		centre = (BOARD_X + x * CELL_SIZE + CELL_SIZE // 2, BOARD_Y + (y-HIDDEN_ROWS)*CELL_SIZE + CELL_SIZE//2)
+		fog = pg.Surface((84, 84), pg.SRCALPHA)
+		# Several drifting soft clouds, condensed by the materialization animation.
+		for i in range(9):
+			a = t*1.6+i*2.39996
+			r = (7+4*math.sin(t*2+i))*(1-progress)
+			cx = round(42+math.cos(a)*r)
+			cy = round(42+math.sin(a)*r)
+			for radius in range(22, 3, -3):
+				pg.draw.circle(fog, (145,205,255,round((23-radius)*2.0*(1-progress))), (cx,cy), radius)
+		target.blit(fog, fog.get_rect(center=centre))
+		if progress > 0:
+			self.draw_block(target,x,y,GHOST_KIND,alpha=round(255*progress))
+		else:
+			pg.draw.rect(target,(192,230,255),(centre[0]-13,centre[1]-13,26,26),width=1,border_radius=7)
+
 	def draw(self) -> None:
 		if self.awaiting_start:
 			self.draw_title_screen()
@@ -1755,7 +1828,11 @@ class Psytris:
 		self.draw_rainbow_sweep(target)
 
 		# Ghost and active piece are hidden during line-clear animation.
-		if not self.clearing_rows and not self.game_over:
+		if self.ghost_morph is not None:
+			self.draw_phantom(target, *self.ghost_morph, clamp(self.ghost_morph_elapsed / GHOST_MORPH_MS, 0.0, 1.0))
+		elif not self.clearing_rows and not self.game_over and self.current.kind == GHOST_KIND:
+			self.draw_phantom(target, self.current.x+1, self.current.y+1)
+		elif not self.clearing_rows and not self.game_over:
 			ghost_y = self.ghost_y()
 			for cell_x, cell_y in self.current.cells():
 				self.draw_block(

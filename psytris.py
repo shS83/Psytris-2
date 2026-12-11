@@ -20,6 +20,9 @@ Controls:
 from __future__ import annotations
 
 import colorsys
+import json
+import os
+import tempfile
 import math
 import random
 import sys
@@ -908,6 +911,58 @@ class PsyBackground:
 # Game
 # ---------------------------------------------------------------------------
 
+class HighScores:
+	"""Local top ten, separate from the installation directory."""
+	def __init__(self) -> None:
+		if sys.platform == "win32":
+			base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+		else:
+			base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+		self.path = base / "psytris" / "highscores.json"
+		self.entries = []
+		try:
+			data = json.loads(self.path.read_text(encoding="utf-8"))
+			if isinstance(data, list):
+				for entry in data:
+					if not isinstance(entry, dict):
+						continue
+					name = entry.get("name")
+					score = entry.get("score")
+					if isinstance(name, str) and type(score) is int and score >= 0:
+						name = "".join(c for c in name.upper() if c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")[:3]
+						self.entries.append({"name": name or "AAA", "score": score})
+				self.entries.sort(key=lambda e: -e["score"])
+				self.entries = self.entries[:10]
+		except (OSError, ValueError):
+			pass
+
+	def qualifies(self, score: int) -> bool:
+		return score > 0 and (len(self.entries) < 10 or score > self.entries[-1]["score"])
+
+	def add(self, name: str, score: int) -> bool:
+		if not self.qualifies(score):
+			return True
+		entries = sorted(self.entries + [{"name": name, "score": score}], key=lambda e: -e["score"])[:10]
+		tmp = None
+		try:
+			self.path.parent.mkdir(parents=True, exist_ok=True)
+			with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as handle:
+				tmp = Path(handle.name)
+				json.dump(entries, handle, indent=2)
+			os.replace(tmp, self.path)
+		except OSError as error:
+			print(f"[HIGHSCORES] {error}", file=sys.stderr)
+			return False
+		finally:
+			if tmp is not None:
+				try:
+					tmp.unlink(missing_ok=True)
+				except OSError:
+					pass
+		self.entries = entries
+		return True
+
+
 class Psytris:
 	def __init__(self) -> None:
 		pg.init()
@@ -946,6 +1001,8 @@ class Psytris:
 		self.title_image = self.load_title_image()
 		self.prompt_text = "press space to continue..."
 		self.prompt_glyphs = [self.title_prompt_font.render(ch, True, (255, 255, 255)) for ch in self.prompt_text]
+		self.highscores = HighScores()
+		self.show_highscores = False
 		self.reset(play_sound=False)
 
 	def reset(self, play_sound: bool = True) -> None:
@@ -959,6 +1016,9 @@ class Psytris:
 		self.can_hold = True
 
 		self.score = 0
+		self.score_entry = False
+		self.score_name = ""
+		self.score_save_error = False
 		self.level = 1
 		self.lines = 0
 		self.combo = 0
@@ -1332,6 +1392,9 @@ class Psytris:
 		if self.game_over:
 			return
 		self.game_over = True
+		self.score_entry = self.highscores.qualifies(self.score)
+		self.score_name = ""
+		self.score_save_error = False
 		self.audio.play("game_over", 0.9)
 		self.effects.pulse(155)
 
@@ -1353,8 +1416,29 @@ class Psytris:
 			self.toggle_fullscreen()
 			return
 
+		if self.show_highscores:
+			if key in (pg.K_ESCAPE, pg.K_h, pg.K_SPACE, pg.K_RETURN):
+				self.show_highscores = False
+			return
+
+		if self.score_entry:
+			if key in (pg.K_RETURN, pg.K_KP_ENTER):
+				if self.score_name:
+					self.score_save_error = not self.highscores.add(self.score_name, self.score)
+					if not self.score_save_error:
+						self.score_entry = False
+			elif key == pg.K_BACKSPACE:
+				self.score_name = self.score_name[:-1]
+			elif key == pg.K_ESCAPE:
+				self.score_entry = False
+			elif len(self.score_name) < 3 and (pg.K_a <= key <= pg.K_z or pg.K_0 <= key <= pg.K_9):
+				self.score_name += chr(key).upper()
+			return
+
 		if self.awaiting_start:
-			if key == pg.K_SPACE:
+			if key == pg.K_h:
+				self.show_highscores = True
+			elif key == pg.K_SPACE:
 				self.awaiting_start = False
 				self.reset()
 			elif key in (pg.K_ESCAPE, pg.K_q):
@@ -1362,7 +1446,9 @@ class Psytris:
 			return
 
 		if self.game_over:
-			if key == pg.K_r:
+			if key == pg.K_h:
+				self.show_highscores = True
+			elif key == pg.K_r:
 				self.reset()
 			elif key in (pg.K_ESCAPE, pg.K_q):
 				self.running = False
@@ -1742,38 +1828,62 @@ class Psytris:
 					target.blit(glow, (x + dx, y + dy))
 				target.blit(letter, (x, y))
 			x += glyph.get_width()
+		hint = self.small_font.render("H — HIGH SCORES", True, (195, 205, 255))
+		target.blit(hint, hint.get_rect(center=(WINDOW_WIDTH // 2, WINDOW_HEIGHT - 19)))
 		self.presenter.present(target, (0, 0))
 
 	def draw_rainbow_sweep(self, target: pg.Surface) -> None:
 		if self.rainbow_origin is None or self.rainbow_phase != "sweep":
 			return
 		p = clamp(self.rainbow_elapsed / RAINBOW_SWEEP_MS, 0.0, 1.0)
-		travel = self.rainbow_reach(*self.rainbow_origin)
-		# One shared overlay for all beams, clipped to the visible board.
+		travel = self.rainbow_reach(*self.rainbow_origin) * CELL_SIZE
 		overlay = pg.Surface((BOARD_WIDTH, BOARD_HEIGHT), pg.SRCALPHA)
+		colour = hsv_colour(p * 2.0, 0.95, 1.0)
 		for x, y in self.rainbow_cells:
-			vertical = self.rainbow_vertical
-			centre = ((y-HIDDEN_ROWS if vertical else x)+0.5)*CELL_SIZE
-			cross = ((x if vertical else y-HIDDEN_ROWS)+0.5)*CELL_SIZE
-			length = BOARD_HEIGHT if vertical else BOARD_WIDTH
-			for px in range(length):
-				distance = abs(px-centre)/CELL_SIZE
-				if distance > travel + 0.25:
-					continue
-				trail = clamp(1.0-(travel-distance)/2.8, 0.0, 1.0)
-				if trail <= 0.0:
-					continue
-				c = hsv_colour(distance*.24-p*1.8+(x+y)*.035, .92, 1.0)
-				half = max(1, round(CELL_SIZE*(.25+.75*trail)/2))
-				mid = round(cross)
-				start, end = ((mid-half,px),(mid+half,px)) if vertical else ((px,mid-half),(px,mid+half))
-				pg.draw.line(overlay, (*c[:3],round(215*trail)), start,end)
-				start, end = ((mid-1,px),(mid+1,px)) if vertical else ((px,mid-1),(px,mid+1))
-				pg.draw.line(overlay, (255,255,255,round(180*trail)),start,end)
-		target.blit(overlay,(BOARD_X,BOARD_Y))
-		if p < .18:
-			for x,y in self.rainbow_cells:
-				self.draw_block(target,x,y,RAINBOW_KIND,alpha=round(255*(1-p/.18)))
+			# One five-pixel front per direction. No wide trail or white core.
+			for sign in (-1, 1):
+				if self.rainbow_vertical:
+					pos = round((y - HIDDEN_ROWS + 0.5) * CELL_SIZE + sign * travel)
+					pg.draw.rect(overlay, colour, (x * CELL_SIZE, pos - 2, CELL_SIZE, 5))
+				else:
+					pos = round((x + 0.5) * CELL_SIZE + sign * travel)
+					pg.draw.rect(overlay, colour, (pos - 2, (y - HIDDEN_ROWS) * CELL_SIZE, 5, CELL_SIZE))
+		target.blit(overlay, (BOARD_X, BOARD_Y))
+
+	def draw_highscores(self, target: pg.Surface) -> None:
+		target.fill((7, 4, 20))
+		hue = self.background.time * 0.12 + self.title_time * 0.12
+		heading = self.title_font.render("HIGH SCORES", True, hsv_colour(hue))
+		target.blit(heading, heading.get_rect(center=(WINDOW_WIDTH // 2, 100)))
+		for i in range(10):
+			y = 190 + i * 53
+			entry = self.highscores.entries[i] if i < len(self.highscores.entries) else None
+			colour = hsv_colour(hue + i * 0.075, 0.72, 1.0)
+			pg.draw.rect(target, (24, 15, 42), (220, y - 20, 520, 45), border_radius=8)
+			for value, pos, right in ((f"{i+1:02d}", 250, False), (entry["name"] if entry else "---", 340, False), (f'{entry["score"]:,}' if entry else "—", 705, True)):
+				label = self.score_font.render(value, True, colour)
+				rect = label.get_rect(midright=(pos, y)) if right else label.get_rect(midleft=(pos, y))
+				target.blit(label, rect)
+		hint = self.ui_font.render("ESC / H / SPACE — BACK", True, (210, 220, 255))
+		target.blit(hint, hint.get_rect(center=(WINDOW_WIDTH // 2, 810)))
+		self.presenter.present(target, (0, 0))
+
+	def draw_score_entry(self, target: pg.Surface) -> None:
+		overlay = pg.Surface(target.get_size(), pg.SRCALPHA)
+		overlay.fill((0, 0, 12, 225))
+		target.blit(overlay, (0, 0))
+		lines = [
+			("NEW HIGH SCORE!", self.title_font, 290, hsv_colour(self.background.time * .2)),
+			(f"{self.score:,} POINTS", self.score_font, 365, (255, 255, 255)),
+			(" ".join(self.score_name.ljust(3, "_")), self.pause_font, 450, (100, 235, 255)),
+			("ENTER YOUR INITIALS (A-Z / 0-9)", self.ui_font, 535, (220, 220, 255)),
+			("ENTER — SAVE   ESC — SKIP", self.ui_font, 580, (220, 220, 255)),
+		]
+		if self.score_save_error:
+			lines.append(("SAVE FAILED — ENTER TO RETRY", self.small_font, 620, (255, 110, 110)))
+		for message, font, y, colour in lines:
+			label = font.render(message, True, colour)
+			target.blit(label, label.get_rect(center=(WINDOW_WIDTH // 2, y)))
 
 	def draw_phantom(self, target: pg.Surface, x: int, y: int, progress: float = 0.0) -> None:
 		if y < HIDDEN_ROWS:
@@ -1796,6 +1906,9 @@ class Psytris:
 			pg.draw.rect(target,(192,230,255),(centre[0]-13,centre[1]-13,26,26),width=1,border_radius=7)
 
 	def draw(self) -> None:
+		if self.show_highscores:
+			self.draw_highscores(self.canvas)
+			return
 		if self.awaiting_start:
 			self.draw_title_screen()
 			return
@@ -1858,7 +1971,10 @@ class Psytris:
 		if self.paused:
 			self.draw_overlay(target, "PAUSED", "P or Esc to continue | Press Q to quit")
 		elif self.game_over:
-			self.draw_overlay(target, "GAME OVER", f"Score {self.score:,} — press R to restart")
+			if self.score_entry:
+				self.draw_score_entry(target)
+			else:
+				self.draw_overlay(target, "GAME OVER", f"Score {self.score:,} | R: restart | H: scores | Q: quit")
 
 		offset = self.shake.offset()
 

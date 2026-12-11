@@ -19,6 +19,8 @@ uniform float intensity;
 uniform int shape_from;
 uniform int shape_to;
 uniform int transition_mode;
+uniform int palette_from;
+uniform int palette_to;
 uniform float progress;
 in vec2 uv;
 out vec4 frag;
@@ -70,6 +72,22 @@ vec3 neon(float x){
     vec3 c=(i==3)?(f<.5?mix(a,vec3(.9,1,1),f*2.0):mix(vec3(.9,1,1),b,f*2.0)):mix(a,b,f);
     return c/max(max(c.r,c.g),max(c.b,.001));
 }
+vec3 palette(int mode,float hue){
+    if(mode==0) return neon(hue);
+    // Two-tone neon waves, routed through bright intermediate hues
+    // rather than straight RGB mixes of complementary colours.
+    float f=.5+.5*cos(hue*2.0*PI);
+    vec3 a,b,bridge;
+    if(mode==1){ // neon green / neon orange
+        a=vec3(.20,1,.025); b=vec3(1,.32,.015); bridge=vec3(1,.94,.025);
+    }else if(mode==2){ // neon green / purple
+        a=vec3(.20,1,.025); b=vec3(.65,.015,1); bridge=vec3(.025,.85,1);
+    }else{ // purple / neon orange
+        a=vec3(.65,.015,1); b=vec3(1,.32,.015); bridge=vec3(1,.025,.48);
+    }
+    vec3 c=f<.5?mix(a,bridge,smoothstep(0.0,.5,f)):mix(bridge,b,smoothstep(.5,1.0,f));
+    return c/max(max(c.r,c.g),max(c.b,.001));
+}
 void main(){
     vec2 p=(uv-.5)*resolution/resolution.y;
     float r=length(p);
@@ -105,7 +123,13 @@ void main(){
     float band=clamp((value+4.0)/8.0,0.0,1.0);
     float hue=value*.10+radius*.38+t*.065;
     float brightness=clamp((.26+.54*pow(band,.85))*intensity,.26,.88);
-    vec3 color=neon(hue)*brightness;
+    vec3 color=palette(palette_from,hue);
+    if(palette_from!=palette_to && q>0.0){
+        vec3 next_color=palette(palette_to,hue);
+        color=mix(color,next_color,m);
+        color/=max(max(color.r,color.g),max(color.b,.001));
+    }
+    color*=brightness;
     frag=vec4(color,1.0);
 }
 """
@@ -132,6 +156,8 @@ class MorphSequence:
         self.current = 0
         self.next = self.rng.choice([1, 2, 3, 4, 5])
         self.mode = self.rng.randrange(4)
+        self.palette_current = 0
+        self.palette_next = self.rng.choice([1, 2, 3])
         self.start = 0.0
         self.hold = self.rng.uniform(10.0, 20.0)
         self.duration = self.rng.uniform(2.5, 4.0)
@@ -142,12 +168,14 @@ class MorphSequence:
         while time >= self.start + self.hold + self.duration:
             self.start += self.hold + self.duration
             self.current = self.next
+            self.palette_current = self.palette_next
+            self.palette_next = self.rng.choice([i for i in range(4) if i != self.palette_current])
             self.next = self.rng.choice([i for i in range(6) if i != self.current])
             self.mode = self.rng.choice([i for i in range(4) if i != self.mode])
             self.hold = self.rng.uniform(10.0, 20.0)
             self.duration = self.rng.uniform(2.5, 4.0)
         progress = max(0.0, min(1.0, (time-self.start-self.hold)/self.duration))
-        return self.current, self.next, self.mode, progress
+        return self.current, self.next, self.mode, progress, self.palette_current, self.palette_next
 
 
 class GPUBackground:
@@ -189,7 +217,9 @@ class GPUBackground:
         self.program["resolution"].value = self.size
         self.program["time"].value = time
         self.program["intensity"].value = intensity
-        current, next_shape, mode, progress = self.morph.state(time)
+        current, next_shape, mode, progress, palette_current, palette_next = self.morph.state(time)
+        self.program["palette_from"].value = palette_current
+        self.program["palette_to"].value = palette_next
         self.program["shape_from"].value = current
         self.program["shape_to"].value = next_shape
         self.program["transition_mode"].value = mode

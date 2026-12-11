@@ -314,6 +314,7 @@ class Painter {
     Texture block_{nullptr,SDL_DestroyTexture};
     Texture particle_{nullptr,SDL_DestroyTexture};
     Texture blockHighlights_{nullptr,SDL_DestroyTexture};
+    Texture blockShadows_{nullptr,SDL_DestroyTexture};
     void color(SDL_Color c, SDL_BlendMode blend=SDL_BLENDMODE_BLEND) {
         check(SDL_SetRenderDrawBlendMode(renderer_,blend)==0,"Sekoitustila");
         check(SDL_SetRenderDrawColor(renderer_,c.r,c.g,c.b,c.a)==0,"Piirtoväri");
@@ -404,7 +405,7 @@ public:
     }
     void buildBlocks() {
         const int side=std::max(1,static_cast<int>(std::ceil(64*pixelScale_)));
-        std::vector<Uint32> body(side*side),sheen(side*side);
+        std::vector<Uint32> body(side*side),sheen(side*side),shadow(side*side);
         for(int y=0;y<side;++y) for(int x=0;x<side;++x) {
             const double px=(x+0.5)/pixelScale_,py=(y+0.5)/pixelScale_;
             const double qx=std::abs(px-32)-11,qy=std::abs(py-32)-11;
@@ -429,9 +430,14 @@ public:
             const Uint32 value=byte(brightness*255);
             body[index]=(Uint32{byte(coverage*255)}<<24)|(value<<16)|(value<<8)|value;
             sheen[index]=(Uint32{byte(coverage*std::min(155.0,100*rim+100*innerLip))}<<24)|0x00ffffffu;
+            const double upperLeft=clamp01((-dx-dy)/18.0);
+            shadow[index]=Uint32{byte(coverage*upperLeft*(30+55*rim))}<<24;
         }
         block_=makeTexture(renderer_,side,side,SDL_TEXTUREACCESS_STATIC);
         blockHighlights_=makeTexture(renderer_,side,side,SDL_TEXTUREACCESS_STATIC);
+        blockShadows_=makeTexture(renderer_,side,side,SDL_TEXTUREACCESS_STATIC);
+        check(SDL_UpdateTexture(blockShadows_.get(),nullptr,shadow.data(),side*sizeof(Uint32))==0,"Palikan varjot");
+        check(SDL_SetTextureBlendMode(blockShadows_.get(),SDL_BLENDMODE_BLEND)==0,"Varjon alpha");
         check(SDL_UpdateTexture(block_.get(),nullptr,body.data(),side*sizeof(Uint32))==0,"Koverretun palikan runko");
         check(SDL_UpdateTexture(blockHighlights_.get(),nullptr,sheen.data(),side*sizeof(Uint32))==0,"Palikan reunavalot");
         check(SDL_SetTextureBlendMode(block_.get(),SDL_BLENDMODE_BLEND)==0,"Palikan reunan alpha");
@@ -485,12 +491,13 @@ public:
     void block(int gx,int gy,char kind,bool ghost=false,double progress=-1,double colourHue=-1,double brightness=1) {
         if(gy<Hidden) return;
         const int x=BoardX+gx*Cell,y=BoardY+(gy-Hidden)*Cell;
-        const double baseHue=colourHue<0?hue(kind):colourHue;
-        if(ghost) {rounded({x+5,y+5,Cell-10,Cell-10},5,hsv(baseHue,0.55,0.75,90),true);return;}
+        (void)colourHue;(void)brightness;
+        const auto rgb=PieceRGB[kindIndex(kind)];
+        if(ghost) {rounded({x+5,y+5,Cell-10,Cell-10},5,{byte(rgb[0]*.75),byte(rgb[1]*.75),byte(rgb[2]*.75),90},true);return;}
         const bool clearing=progress>=0;
         const double size=clearing ? 1+std::sin(progress*Pi)*0.38 : 1;
         const double rotation=clearing ? std::sin(progress*Pi*5+gx)*12 : 0;
-        auto c=hsv(clearing ? gx/double(Cols)+progress*1.8 : baseHue,0.92,clearing?1:brightness);
+        auto c=clearing?hsv(gx/double(Cols)+progress*1.8,0.92,1):SDL_Color{rgb[0],rgb[1],rgb[2],255};
         if(clearing) {
             const double white=std::sin(progress*Pi);
             c.r=byte(c.r+(255-c.r)*white); c.g=byte(c.g+(255-c.g)*white); c.b=byte(c.b+(255-c.b)*white);
@@ -498,7 +505,7 @@ public:
         check(SDL_SetTextureColorMod(block_.get(),c.r,c.g,c.b)==0,"Palikan väri");
         check(SDL_SetTextureBlendMode(block_.get(),clearing?SDL_BLENDMODE_ADD:SDL_BLENDMODE_BLEND)==0,"Palikan sekoitus");
         copy(block_.get(),x+Cell/2-32*size,y+Cell/2-32*size,64*size,64*size,rotation);
-        copy(blockHighlights_.get(),x+Cell/2-32*size,y+Cell/2-32*size,64*size,64*size,rotation);
+        copy(!clearing&&(kind=='I'||kind=='O')?blockShadows_.get():blockHighlights_.get(),x+Cell/2-32*size,y+Cell/2-32*size,64*size,64*size,rotation);
     }
     void preview(char kind,int cx,int cy,int cell,double colourHue=-1,double brightness=1) {
         if(!kind) return;
@@ -509,11 +516,13 @@ public:
             SDL_Rect rect{cx-(maxX-minX+1)*cell/2+(x-minX)*cell+1,
                           cy-(maxY-minY+1)*cell/2+(y-minY)*cell+1,cell-2,cell-2};
             const double size=(cell-2)/32.0;
-            const auto c=hsv(colourHue<0?hue(kind):colourHue,0.92,brightness);
+            (void)colourHue;(void)brightness;
+            const auto rgb=PieceRGB[kindIndex(kind)];
+            const SDL_Color c{rgb[0],rgb[1],rgb[2],255};
             check(SDL_SetTextureColorMod(block_.get(),c.r,c.g,c.b)==0,"Esikatselun väri");
             check(SDL_SetTextureBlendMode(block_.get(),SDL_BLENDMODE_BLEND)==0,"Esikatselun alpha");
             const double left=rect.x+rect.w/2.0-32*size,top=rect.y+rect.h/2.0-32*size;
-            copy(block_.get(),left,top,64*size,64*size);copy(blockHighlights_.get(),left,top,64*size,64*size);
+            copy(block_.get(),left,top,64*size,64*size);copy((kind=='I'||kind=='O')?blockShadows_.get():blockHighlights_.get(),left,top,64*size,64*size);
         }
     }
     void boardFrame(double time) {

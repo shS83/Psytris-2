@@ -1,1 +1,2 @@
 pygame-ce
+moderngl>=5.12

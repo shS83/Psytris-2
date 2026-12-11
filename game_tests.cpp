@@ -208,21 +208,14 @@ void testPieceColours() {
         const auto actual=bag.popPiece();
         require(next.kind==actual.kind && next.colourHue==actual.colourHue
             && next.colourBrightness==actual.colourBrightness,"Preview must retain exact piece colour and brightness");
-        require(actual.colourHue>=0 && actual.colourHue<1,"Random hues must be valid");
+        require(actual.colourHue==hue(actual.kind) && actual.colourBrightness==1,"Piece colour must match its fixed type");
     }
-    std::array<double,7> previous{};previous.fill(-1);
-    double darkest=1,brightest=0;
     for(int i=0;i<100;++i) {
-        const auto piece=bag.popPiece();const int kind=kindIndex(piece.kind);
-        if(previous[kind]>=0) {
-            const double distance=std::abs(previous[kind]-piece.colourHue);
-            require(std::min(distance,1-distance)>=0.16,"Repeated shapes must receive visibly distinct hues");
-        }
-        require(piece.colourBrightness>=0.45 && piece.colourBrightness<=1,"Random brightness must stay bounded");
-        darkest=std::min(darkest,piece.colourBrightness);brightest=std::max(brightest,piece.colourBrightness);
-        previous[kind]=piece.colourHue;
+        const auto piece=bag.popPiece();
+        require(piece.colourHue==hue(piece.kind) && piece.colourBrightness==1,"Fixed palette must never randomize");
     }
-    require(darkest<0.55 && brightest>0.9,"Random pieces must include dark and bright colours");
+    require(PieceRGB[kindIndex('I')][0]==255 && PieceRGB[kindIndex('I')][1]==255
+        && PieceRGB[kindIndex('I')][2]==255,"I piece must be pure white");
     Game game(2026);
     const auto original=game.current;
     game.hold();

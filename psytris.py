@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pygame as pg
+from gpu_background import GPUBackground
 
 
 # ---------------------------------------------------------------------------
@@ -103,14 +104,17 @@ SHAPES = {
 }
 
 PIECE_HUES = {
-	"I": 0.50,
-	"O": 0.15,
-	"T": 0.79,
-	"S": 0.34,
-	"Z": 0.98,
-	"J": 0.62,
-	"L": 0.08,
+	"I": 0.0, "O": 0.146, "T": 0.774, "S": 0.307,
+	"Z": 0.966, "J": 0.619, "L": 0.084,
 }
+PIECE_RGB = {
+	"I": (255, 255, 255), "O": (255, 224, 0), "T": (176, 32, 255),
+	"S": (57, 255, 20), "Z": (255, 23, 68), "J": (32, 96, 255),
+	"L": (255, 128, 0),
+}
+
+def piece_colour(kind: str, brightness: float = 1.0) -> pg.Color:
+	return pg.Color(*(round(c * brightness) for c in PIECE_RGB[kind]))
 
 SCORE_TABLE = {
 	1: 100,
@@ -811,6 +815,7 @@ class Effects:
 class PsyBackground:
 	def __init__(self) -> None:
 		self.time = 0.0
+		self.gpu = GPUBackground()
 		self.surface = pg.Surface(BACKGROUND_SIZE)
 		self.grid_x = [
 			(x - BACKGROUND_SIZE[0] / 2.0) / BACKGROUND_SIZE[1]
@@ -825,6 +830,8 @@ class PsyBackground:
 		self.time += dt
 
 	def draw(self, target: pg.Surface, intensity: float = 1.0) -> None:
+		if self.gpu.draw(target, self.time, intensity):
+			return
 		pixels = pg.PixelArray(self.surface)
 		t = self.time
 
@@ -1312,7 +1319,7 @@ class Psytris:
 		centre = pg.Vector2(x + CELL_SIZE / 2, y + CELL_SIZE / 2)
 
 		if ghost:
-			colour = hsv_colour(PIECE_HUES[kind], 0.55, 0.75)
+			colour = piece_colour(kind, 0.75)
 			pg.draw.rect(
 				surface,
 				(*colour[:3], 70),
@@ -1334,6 +1341,10 @@ class Psytris:
 		colour = hsv_colour(hue, 0.82, 1.0)
 		dark = hsv_colour(hue, 0.95, 0.30)
 		light = hsv_colour(hue + 0.025, 0.38, 1.0)
+		if clear_progress is None:
+			colour = piece_colour(kind)
+			dark = piece_colour(kind, 0.30)
+			light = piece_colour(kind, 0.76) if kind in ("I", "O") else hsv_colour(hue + 0.025, 0.38, 1.0)
 
 		size = max(3, int((CELL_SIZE - 4) * scale))
 		block = pg.Surface((size + 18, size + 18), pg.SRCALPHA)
@@ -1419,7 +1430,7 @@ class Psytris:
 		start_x = centre[0] - width // 2
 		start_y = centre[1] - height // 2
 
-		colour = hsv_colour(PIECE_HUES[kind], 0.78, 1.0)
+		colour = piece_colour(kind)
 		for x, y in cells:
 			rect = pg.Rect(
 				start_x + (x - min_x) * cell + 1,
@@ -1428,7 +1439,7 @@ class Psytris:
 				cell - 2,
 			)
 			pg.draw.rect(surface, colour, rect, border_radius=4)
-			pg.draw.rect(surface, (255, 255, 255, 90), rect, width=1, border_radius=4)
+			pg.draw.rect(surface, piece_colour(kind, 0.76) if kind in ("I", "O") else (255, 255, 255, 90), rect, width=1, border_radius=4)
 
 	def draw_panel(
 		self,
@@ -1659,6 +1670,7 @@ class Psytris:
 			self.update(dt, dt_ms)
 			self.draw()
 
+		self.background.gpu.close()
 		pg.quit()
 
 

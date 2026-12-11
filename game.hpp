@@ -40,7 +40,11 @@ inline constexpr std::array<std::array<Shape, 4>, 7> Shapes{{
       {"....", "LLL.", "L...", "...."}, {"LL..", ".L..", ".L..", "...."}}}
 }};
 inline constexpr std::array<char, 7> Kinds{'I', 'O', 'T', 'S', 'Z', 'J', 'L'};
-inline constexpr std::array<double, 7> Hues{0.50, 0.15, 0.79, 0.34, 0.98, 0.62, 0.08};
+inline constexpr std::array<double, 7> Hues{0.0, 0.146, 0.774, 0.307, 0.966, 0.619, 0.084};
+inline constexpr std::array<std::array<unsigned char,3>,7> PieceRGB{{
+    {{255,255,255}},{{255,224,0}},{{176,32,255}},{{57,255,20}},
+    {{255,23,68}},{{32,96,255}},{{255,128,0}}
+}};
 inline int kindIndex(char kind) {
     const auto found = std::find(Kinds.begin(), Kinds.end(), kind);
     return found == Kinds.end() ? 0 : static_cast<int>(found - Kinds.begin());
@@ -65,28 +69,14 @@ struct Piece {
 
 class SevenBag {
     std::mt19937 random_;
-    std::mt19937 colourRandom_;
-    std::array<double,7> previousHues_{};
     std::deque<Piece> queue_;
     void fill() {
         auto bag = Kinds; // Arvokopio: sekoittaminen ei muuta alkuperäistä Kinds-taulukkoa.
         std::shuffle(bag.begin(), bag.end(), random_);
-        for(char kind:bag) {
-            double colour=0;
-            do {
-                colour=std::uniform_real_distribution<double>(0,1)(colourRandom_);
-            } while(previousHues_[kindIndex(kind)]>=0 &&
-                std::min(std::abs(colour-previousHues_[kindIndex(kind)]),
-                         1-std::abs(colour-previousHues_[kindIndex(kind)]))<0.16);
-            previousHues_[kindIndex(kind)]=colour;
-            queue_.push_back(Piece{kind,Cols/2-2,0,0,colour,
-                std::uniform_real_distribution<double>(0.45,1)(colourRandom_)});
-        }
+        for(char kind:bag) queue_.push_back(Piece{kind,Cols/2-2,0,0,hue(kind),1.0});
     }
 public:
-    explicit SevenBag(std::uint32_t seed = std::random_device{}()) : random_(seed),colourRandom_(seed^0x9e3779b9u) {
-        previousHues_.fill(-1);fill();
-    }
+    explicit SevenBag(std::uint32_t seed = std::random_device{}()) : random_(seed) { fill(); }
     Piece popPiece() {
         if (queue_.size() < 7) fill();
         const Piece piece = queue_.front();
